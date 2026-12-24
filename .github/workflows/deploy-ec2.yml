@@ -1,0 +1,94 @@
+name: Deploy Assist to EC2
+on: workflow_dispatch
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: sophidesk-assist-ec2
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.repository == 'voipbirdsupport/Sophidesk-Assist'
+    runs-on: ubuntu-latest
+    environment: ec2
+    timeout-minutes: 20
+    steps:
+      - name: Authenticate to AWS with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@8df5847569e6427dd6c4fb1cf565c83acfa8afa7 # v6.0.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Build and deploy on EC2 via Systems Manager
+        shell: bash
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]{17}$ ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          script="commit=$GITHUB_SHA"$'\n'$(cat <<'REMOTE'
+          set -eu
+          test -r /etc/sophidesk-assist/assist.env
+          source_dir=$(mktemp -d)
+          trap 'rmdir "$source_dir" 2>/dev/null || true' EXIT
+          curl -fsSL --retry 3 "https://codeload.github.com/voipbirdsupport/Sophidesk-Assist/tar.gz/$commit" -o "$source_dir/source.tar.gz"
+          mkdir "$source_dir/source"
+          tar -xzf "$source_dir/source.tar.gz" --strip-components=1 -C "$source_dir/source"
+          image="sophidesk-assist:$commit"
+          docker build -t "$image" "$source_dir/source"
+          rm -r -- "$source_dir/source"
+          rm -- "$source_dir/source.tar.gz"
+          container=sophidesk-assist
+          previous=sophidesk-assist-previous
+          if docker container inspect "$previous" >/dev/null 2>&1; then
+            echo "Resolve the existing backup container before deploying."
+            exit 1
+          fi
+          has_previous=false
+          if docker container inspect "$container" >/dev/null 2>&1; then
+            docker stop "$container"
+            if ! docker rename "$container" "$previous"; then
+              docker start "$container"
+              exit 1
+            fi
+            has_previous=true
+          fi
+          rollback() {
+            docker rm -f "$container" >/dev/null 2>&1 || true
+            if [ "$has_previous" = true ]; then
+              docker rename "$previous" "$container"
+              docker start "$container"
+            fi
+          }
+          if ! docker run -d --restart unless-stopped --name "$container" \
+            --env-file /etc/sophidesk-assist/assist.env \
+            -p 127.0.0.1:8080:8080 "$image"; then
+            rollback
+            exit 1
+          fi
+          if ! curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8080/settings >/dev/null; then
+            rollback
+            exit 1
+          fi
+          if [ "$has_previous" = true ]; then docker rm "$previous"; fi
+          echo "Deployed $commit"
+          REMOTE
+          )
+          parameters=$(jq -nc --arg script "$script" '{commands:[$script],executionTimeout:["720"]}')
+          command_id=$(aws ssm send-command --document-name AWS-RunShellScript \
+            --instance-ids "$INSTANCE_ID" --parameters "$parameters" \
+            --query Command.CommandId --output text)
+          for attempt in $(seq 1 90); do
+            status=$(aws ssm get-command-invocation --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" --query Status --output text 2>/dev/null || true)
+            case "$status" in
+              Success) echo "Assist deployed on $INSTANCE_ID"; exit 0 ;;
+              Failed|Cancelled|TimedOut|Cancelling) echo "SSM command $command_id returned $status"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "Timed out waiting for SSM command $command_id"
+          exit 1
