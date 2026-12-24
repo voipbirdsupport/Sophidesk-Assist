@@ -1,6 +1,7 @@
 using System.Drawing.Imaging;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -93,6 +94,18 @@ sealed class Session : Form
             {
                 var bounds = SystemInformation.VirtualScreen;
                 using var frame = new ByteArrayContent(CaptureScreen(bounds));
+                var monitors = Screen.AllScreens
+                    .OrderByDescending(screen => screen.Primary)
+                    .ThenBy(screen => screen.Bounds.X)
+                    .ThenBy(screen => screen.Bounds.Y)
+                    .Select(screen => new[]
+                    {
+                        (screen.Bounds.X - bounds.X) / (double)bounds.Width,
+                        (screen.Bounds.Y - bounds.Y) / (double)bounds.Height,
+                        screen.Bounds.Width / (double)bounds.Width,
+                        screen.Bounds.Height / (double)bounds.Height
+                    });
+                frame.Headers.TryAddWithoutValidation("X-Assist-Displays", JsonSerializer.Serialize(monitors));
                 using var response = await http.PostAsync("frame", frame, cancel.Token);
                 response.EnsureSuccessStatusCode();
                 var update = await response.Content.ReadFromJsonAsync<FrameReply>(cancellationToken: cancel.Token);
