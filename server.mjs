@@ -34,6 +34,16 @@ function input(event){
   if(event?.kind==='key'&&typeof event.code==='string'&&/^(Key[A-Z]|Digit[0-9]|Arrow(Left|Right|Up|Down)|Enter|Escape|Backspace|Tab|Space|Delete|Home|End|PageUp|PageDown)$/.test(event.code))
     return {kind:'key',code:event.code,shift:event.shift===true};
 }
+function displays(header){
+  if(typeof header!=='string'||header.length>2048)return '[]';
+  try{
+    const list=JSON.parse(header);
+    if(!Array.isArray(list)||list.length>16)return '[]';
+    if(!list.every(r=>Array.isArray(r)&&r.length===4&&r.every(v=>Number.isFinite(v)&&v>=0&&v<=1)&&
+      r[2]>0&&r[3]>0&&r[0]+r[2]<=1.000001&&r[1]+r[3]<=1.000001))return '[]';
+    return JSON.stringify(list);
+  }catch{return '[]';}
+}
 const server=createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.setHeader('Referrer-Policy','no-referrer');
@@ -78,13 +88,18 @@ const server=createServer(async(req,res)=>{
       const frame=await body(req,384000);
       if(!current(s)||sessions.get(id)!==s)return json(res,410,{error:'Session ended'});
       if(frame[0]!==255||frame[1]!==216)return json(res,400,{error:'Expected JPEG'});
+      const layout=displays(req.headers['x-assist-displays']);
+      if(s.displays!==layout)s.events.length=0;
+      s.displays=layout;
       s.frame=frame;s.seq++;s.clientSeen=Date.now();
       return json(res,200,{events:s.events.splice(0)});
     }
     if(req.method==='GET'&&action==='frame'&&host&&s.frame){
-      res.setHeader('Content-Type','image/jpeg');return res.end(s.frame);
+      res.setHeader('Content-Type','image/jpeg');
+      res.setHeader('X-Assist-Displays',s.displays||'[]');
+      return res.end(s.frame);
     }
-    if(req.method==='POST'&&action==='input'&&host&&s.client&&s.control){
+    if(req.method==='POST'&&action==='input'&&host&&s.client&&s.control&&s.frame){
       const event=input(JSON.parse(await body(req)));
       if(!current(s)||sessions.get(id)!==s)return json(res,410,{error:'Session ended'});
       if(!event||s.events.length>=16)return json(res,400,{error:'Input rejected'});
