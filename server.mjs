@@ -64,7 +64,7 @@ const server=createServer(async(req,res)=>{
       sessions.set(room,{name,host,guest,hostSeen:Date.now()+60000,expires:Date.now()+600000,events:[],seq:0});
       return json(res,201,{room,host,guest});
     }
-    const route=/^\/sessions\/([\w-]{43})\/(status|join|frame|input|end)$/.exec(req.url);
+    const route=/^\/sessions\/([\w-]{43})\/(status|join|frame|input|display|end)$/.exec(req.url);
     const s=route&&sessions.get(route[1]);
     if(!s||!current(s))return json(res,410,{error:'Session ended or expired'});
     const [,id,action]=route;
@@ -77,7 +77,7 @@ const server=createServer(async(req,res)=>{
       s.client=token();
       s.clientSeen=Date.now();
       s.expires=Date.now()+3600000;
-      return json(res,200,{token:s.client});
+      return json(res,200,{token:s.client,capturePerDisplay:true});
     }
     if(req.method==='GET'&&action==='status'){
       if(host){s.hostSeen=Date.now();return json(res,200,{connected:!!s.client,control:!!s.control,seq:s.seq});}
@@ -85,23 +85,40 @@ const server=createServer(async(req,res)=>{
     }
     if(req.method==='POST'&&action==='end'&&(host||client)){sessions.delete(id);return json(res,200,{});}
     if(req.method==='POST'&&action==='frame'&&client){
-      const frame=await body(req,384000);
+      const frame=await body(req,768000);
       if(!current(s)||sessions.get(id)!==s)return json(res,410,{error:'Session ended'});
       if(frame[0]!==255||frame[1]!==216)return json(res,400,{error:'Expected JPEG'});
       const layout=displays(req.headers['x-assist-displays']);
-      if(s.displays!==layout)s.events.length=0;
+      const count=JSON.parse(layout).length;
+      const index=req.headers['x-assist-display'];
+      const captured=typeof index==='string'&&/^\d{1,2}$/.test(index)&&Number(index)<count?Number(index):null;
+      if(s.displays!==layout||s.captured!==captured)s.events.length=0;
       s.displays=layout;
+      s.captured=captured;
+      if((s.selected??0)>=count)s.selected=0;
       s.frame=frame;s.seq++;s.clientSeen=Date.now();
-      return json(res,200,{events:s.events.splice(0)});
+      const events=s.events.splice(0);
+      return json(res,200,captured===null?{events}:{events,display:s.selected??0});
     }
     if(req.method==='GET'&&action==='frame'&&host&&s.frame){
       res.setHeader('Content-Type','image/jpeg');
       res.setHeader('X-Assist-Displays',s.displays||'[]');
+      if(s.captured!==null)res.setHeader('X-Assist-Display',String(s.captured));
       return res.end(s.frame);
     }
-    if(req.method==='POST'&&action==='input'&&host&&s.client&&s.control&&s.frame){
-      const event=input(JSON.parse(await body(req)));
+    if(req.method==='POST'&&action==='display'&&host&&s.captured!=null){
+      const {display}=JSON.parse(await body(req));
       if(!current(s)||sessions.get(id)!==s)return json(res,410,{error:'Session ended'});
+      if(!Number.isInteger(display)||display<0||display>=JSON.parse(s.displays).length)
+        return json(res,400,{error:'Invalid display'});
+      s.selected=display;s.events.length=0;
+      return json(res,200,{});
+    }
+    if(req.method==='POST'&&action==='input'&&host&&s.client&&s.control&&s.frame){
+      const raw=JSON.parse(await body(req));
+      const event=input(raw);
+      if(!current(s)||sessions.get(id)!==s)return json(res,410,{error:'Session ended'});
+      if(s.captured!=null&&(s.captured!==(s.selected??0)||raw?.display!==s.captured))return json(res,409,{error:'Screen is switching'});
       if(!event||s.events.length>=16)return json(res,400,{error:'Input rejected'});
       s.events.push(event);
       return json(res,200,{});

@@ -6,7 +6,7 @@ const stage=document.querySelector('#stage');
 const display=document.querySelector('#display');
 const context=screen.getContext('2d');
 let settings,path,headers,live=false,control=false,bitmap,seq=0,closed=false;
-let layout=[],layoutKey='',region=[0,0,1,1];
+let layout=[],layoutKey='',region=[0,0,1,1],captured=null;
 
 function notify(value){if(settings&&window.parent!==window)window.parent.postMessage(value,settings.parent);}
 function stop(message){
@@ -33,6 +33,8 @@ async function poll(){
       const next=await createImageBitmap(await response.blob());
       if(closed){next.close();return;}
       const nextLayout=response.headers.get('X-Assist-Displays')||'[]';
+      const capture=response.headers.get('X-Assist-Display');
+      captured=capture===null?null:Number(capture);
       if(layoutKey!==nextLayout){
         const selected=display.value;
         layout=JSON.parse(nextLayout);
@@ -49,18 +51,26 @@ async function poll(){
 }
 function draw(){
   if(!bitmap)return;
-  const crop=display.value===''?null:layout[Number(display.value)];
+  const crop=captured!==null?layout[captured]:display.value===''?null:layout[Number(display.value)];
   region=crop||[0,0,1,1];
-  const [x,y,w,h]=region;
+  const [x,y,w,h]=captured===null?region:[0,0,1,1];
   screen.width=Math.max(1,Math.round(w*bitmap.width));
   screen.height=Math.max(1,Math.round(h*bitmap.height));
   screen.style.setProperty('--aspect',String(screen.width/screen.height));
   context.drawImage(bitmap,x*bitmap.width,y*bitmap.height,w*bitmap.width,h*bitmap.height,0,0,screen.width,screen.height);
 }
-display.addEventListener('change',draw);
+display.addEventListener('change',async()=>{
+  if(captured===null){draw();return;}
+  display.disabled=true;
+  try{
+    await call('display',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({display:Number(display.value)})});
+  }catch{
+    display.value=String(captured);
+  }finally{display.disabled=false;}
+});
 function send(event){
-  if(!control||closed)return;
-  call('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(event)}).catch(()=>{});
+  if(!control||closed||captured!==null&&Number(display.value)!==captured)return;
+  call('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...event,display:captured})}).catch(()=>{});
 }
 function click(event){
   if(!control)return;
