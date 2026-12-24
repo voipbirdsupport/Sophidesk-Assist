@@ -1,0 +1,22 @@
+diff --git a/src/pages/Assist.jsx b/src/pages/Assist.jsx
+index 86d3711..567e5a5 100644
+--- a/src/pages/Assist.jsx
++++ b/src/pages/Assist.jsx
+@@ -33,7 +33,7 @@ function Session({ticket}){
+     window.addEventListener('message',receive);
+     return ()=>window.removeEventListener('message',receive);
+   },[room]);
+-  const message=room?`${user.displayName} · SophiDesk Assist ${number}\nOpen this private link on your computer within 10 minutes. Approve screen sharing to receive visual guidance. You keep control of your PC. You can stop at any time.\n${room.invite}`:'';
++  const message=room?`${user.displayName} · SophiDesk Assist ${number}\nOpen this private link on your Windows computer within 10 minutes, then select Open SophiAssist. Review screen sharing and optional mouse and keyboard access in the app. You can stop sharing at any time.\n${room.invite}`:'';
+   function create(){
+     setReady(false);choose('');setSent(false);copy('');send.clear();
+     start.run(()=>post('/tickets/'+ticket.id+'/assist',{}),r=>setRoom({...r,requestId:newId()}),null);
+@@ -65,7 +65,7 @@ function Session({ticket}){
+     </Panel>}
+     <Panel className="space-y-2 p-5 text-sm text-slate-600">
+       <h2 className="flex items-center gap-2 font-semibold text-ink"><ShieldCheck size={18}/>Customer-approved screen sharing</h2>
+-      <p>Keep this page open. Click the shared video to highlight where the customer should look in Assist. Only the customer can operate their computer. Either participant can disconnect.</p>
++      <p>Keep this page open. The customer approves screen sharing and can separately allow mouse and keyboard access in the installed Windows app. Either participant can end the session.</p>
+     </Panel>
+   </div>;
+ }

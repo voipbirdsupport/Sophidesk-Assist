@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sophidesk Assist</title>
+<style>
+body{margin:0;background:#f3f6fa;color:#122648;font:16px system-ui}
+main{padding:20px;max-width:1100px;margin:auto}
+h1{font-size:22px;margin:0 0 12px}
+button,a{display:inline-block;background:#143667;color:white;padding:9px 14px;border:0;border-radius:6px;font:inherit}
+img{display:block;max-width:100%;max-height:75vh;margin-top:12px;outline-offset:4px}
+[hidden]{display:none!important}
+</style>
+<main>
+  <h1>Sophidesk Assist</h1>
+  <p id="status" role="status">Checking invitation…</p>
+  <a id="launch" hidden>Open SophiAssist</a>
+  <button id="end" hidden>End session</button>
+  <img id="screen" hidden alt="Customer's shared Windows screen" tabindex="0" draggable="false">
+</main>
+<script src="/viewer.js" defer></script>
+</html>
