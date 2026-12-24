@@ -1,4 +1,5 @@
 using System.Drawing.Imaging;
+using System.Drawing.Drawing2D;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -86,36 +87,43 @@ sealed class Session : Form
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authorization.Token);
             joined = true;
             stop.Text = "Stop sharing";
-            Text = "SophiAssist — sharing all screens";
+            Text = "SophiAssist — screen sharing";
             message.Text = inputAllowed
                 ? "Your screens are shared. The support agent has mouse and keyboard access."
                 : "Your screens are shared. You control your mouse and keyboard.";
+            var selected = 0;
             while (!cancel.IsCancellationRequested)
             {
                 var bounds = SystemInformation.VirtualScreen;
-                using var frame = new ByteArrayContent(CaptureScreen(bounds));
                 var monitors = Screen.AllScreens
                     .OrderByDescending(screen => screen.Primary)
                     .ThenBy(screen => screen.Bounds.X)
                     .ThenBy(screen => screen.Bounds.Y)
-                    .Select(screen => new[]
+                    .Select(screen => screen.Bounds).ToArray();
+                var direct = authorization.CapturePerDisplay && monitors.Length is > 0 and <= 16;
+                if (selected < 0 || selected >= monitors.Length) selected = 0;
+                using var frame = new ByteArrayContent(CaptureScreen(direct ? monitors[selected] : bounds, direct));
+                var layout = monitors.Select(screen => new[]
                     {
-                        (screen.Bounds.X - bounds.X) / (double)bounds.Width,
-                        (screen.Bounds.Y - bounds.Y) / (double)bounds.Height,
-                        screen.Bounds.Width / (double)bounds.Width,
-                        screen.Bounds.Height / (double)bounds.Height
+                        (screen.X - bounds.X) / (double)bounds.Width,
+                        (screen.Y - bounds.Y) / (double)bounds.Height,
+                        screen.Width / (double)bounds.Width,
+                        screen.Height / (double)bounds.Height
                     });
-                frame.Headers.TryAddWithoutValidation("X-Assist-Displays", JsonSerializer.Serialize(monitors));
+                frame.Headers.TryAddWithoutValidation("X-Assist-Displays", JsonSerializer.Serialize(layout));
+                if (direct) frame.Headers.TryAddWithoutValidation("X-Assist-Display", selected.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 using var response = await http.PostAsync("frame", frame, cancel.Token);
                 response.EnsureSuccessStatusCode();
                 var update = await response.Content.ReadFromJsonAsync<FrameReply>(cancellationToken: cancel.Token);
-                if (inputAllowed && update?.Events is not null && bounds == SystemInformation.VirtualScreen)
+                if (inputAllowed && update?.Events is not null && bounds == SystemInformation.VirtualScreen &&
+                    (!direct || update.Display == selected))
                     foreach (var input in update.Events)
                     {
                         if (cancel.IsCancellationRequested || StopTarget(input, bounds)) break;
                         DesktopInput.Apply(input, bounds);
                     }
-                await Task.Delay(250, cancel.Token);
+                if (direct && update is not null) selected = update.Display;
+                await Task.Delay(direct ? 330 : 250, cancel.Token);
             }
         }
         catch when (!cancel.IsCancellationRequested) { message.Text = "The session ended or the connection was lost."; }
@@ -140,25 +148,47 @@ sealed class Session : Form
     private bool StopTarget(RemoteInput input, Rectangle bounds) =>
         input.Kind == "click" && Bounds.Contains(DesktopInput.Point(input, bounds));
 
-    private static byte[] CaptureScreen(Rectangle bounds)
+    private static byte[] CaptureScreen(Rectangle bounds, bool direct)
     {
         using var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
         using (var canvas = Graphics.FromImage(bitmap))
             canvas.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
-        var factor = Math.Min(1d, Math.Min(1280d / bounds.Width, 800d / bounds.Height));
-        using var scaled = new Bitmap(bitmap, Math.Max(1,(int)(bounds.Width * factor)), Math.Max(1,(int)(bounds.Height * factor)));
+        var targetWidth = direct ? 1920d : 1280d;
+        var targetHeight = direct ? 1200d : 800d;
+        var limit = direct ? 768000 : 384000;
+        var factor = Math.Min(1d, Math.Min(targetWidth / bounds.Width, targetHeight / bounds.Height));
+        var jpeg = ImageCodecInfo.GetImageEncoders().Single(codec => codec.FormatID == ImageFormat.Jpeg.Guid);
+        while (factor > 0.05)
+        {
+            using var scaled = new Bitmap(Math.Max(1, (int)(bounds.Width * factor)), Math.Max(1, (int)(bounds.Height * factor)), PixelFormat.Format24bppRgb);
+            using (var canvas = Graphics.FromImage(scaled))
+            {
+                canvas.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                canvas.DrawImage(bitmap, new Rectangle(Point.Empty, scaled.Size), new Rectangle(Point.Empty, bitmap.Size), GraphicsUnit.Pixel);
+            }
+            foreach (var quality in direct ? new long[] { 88, 76, 64 } : new long[] { 48 })
+            {
+                var bytes = Encode(scaled, jpeg, quality);
+                if (bytes.Length <= limit) return bytes;
+            }
+            factor *= 0.75;
+        }
+        throw new InvalidDataException("Could not encode the shared screen.");
+    }
+
+    private static byte[] Encode(Bitmap bitmap, ImageCodecInfo jpeg, long quality)
+    {
         using var data = new MemoryStream();
         using var options = new EncoderParameters(1);
-        options.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 48L);
-        var jpeg = ImageCodecInfo.GetImageEncoders().Single(codec => codec.FormatID == ImageFormat.Jpeg.Guid);
-        scaled.Save(data, jpeg, options);
+        options.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+        bitmap.Save(data, jpeg, options);
         return data.ToArray();
     }
 }
 
 sealed record Invitation(string Name);
-sealed record Authorization(string Token);
-sealed record FrameReply(RemoteInput[] Events);
+sealed record Authorization(string Token, bool CapturePerDisplay);
+sealed record FrameReply(RemoteInput[] Events, int Display);
 sealed record RemoteInput(string Kind, double X, double Y, int Button, string? Code, bool Shift);
 
 static class DesktopInput
